@@ -1199,14 +1199,16 @@ class SchemaAdoptionTest(BaseTestCase):
         self.assertTrue(schema_exists(get_public_schema_name()))
 
     def test_dash_names_are_rejected_for_new_tenants(self):
-        for name in ('-1', '-x', '--schema'):
+        # This fork's schema-name policy is stricter than upstream's: any dash
+        # is rejected, so a name starting with '-' never reaches the shape
+        # check below.
+        for name in ('-1', '-x', '--schema', 'a-b', 'x1-2'):
             with self.subTest(name=name):
-                with self.assertRaisesRegex(ValidationError, "start with '-'"):
+                with self.assertRaises(ValidationError):
                     get_tenant_model()(schema_name=name).save()
                 self.assertFalse(get_tenant_model().objects.filter(schema_name=name).exists())
                 self.assertFalse(schema_exists(name))
-        # Numbers, and names that merely contain a dash, are fine.
-        for name in ('1', '42', 't1', 'a-b', 'x1-2'):
+        for name in ('1', '42', 't1'):
             with self.subTest(name=name):
                 tenant = get_tenant_model()(schema_name=name)
                 tenant.auto_create_schema = False
@@ -1214,7 +1216,7 @@ class SchemaAdoptionTest(BaseTestCase):
                 self._drop(tenant)
 
     def test_existing_dash_tenant_keeps_working(self):
-        tenant = get_tenant_model()(schema_name='was_dash')
+        tenant = get_tenant_model()(schema_name='wasdash')
         tenant.auto_create_schema = False
         tenant.save()
         self.addCleanup(self._drop, tenant)
@@ -1222,10 +1224,10 @@ class SchemaAdoptionTest(BaseTestCase):
         tenant.refresh_from_db()
         tenant.save()  # unchanged name: no new-name checks
         tenant.schema_name = '-new'
-        with self.assertRaisesRegex(ValidationError, "start with '-'"):
+        with self.assertRaises(ValidationError):
             tenant.save()
         tenant.schema_name = '-old'
-        with self.assertRaisesRegex(ValidationError, "start with '-'"):
+        with self.assertRaises(ValidationError):
             schema_rename(tenant, '-x', save=False)
 
     def _command_tenants(self, names):
@@ -1242,12 +1244,12 @@ class SchemaAdoptionTest(BaseTestCase):
         return tenants, command
 
     def test_commands_select_tenant_by_position_when_no_name_is_a_number(self):
-        tenants, command = self._command_tenants(['cmd_first', 'cmd_second'])
+        tenants, command = self._command_tenants(['cmdfirst', 'cmdsecond'])
         listed = list(get_tenant_model().objects.order_by('pk'))
         self.assertFalse(any(t.schema_name.isdigit() for t in listed))
         with mock.patch('builtins.input', return_value='0'):
             self.assertEqual(command.get_tenant_from_options_or_interactive().pk, listed[0].pk)
-        with mock.patch('builtins.input', return_value='cmd_second'):
+        with mock.patch('builtins.input', return_value='cmdsecond'):
             self.assertEqual(command.get_tenant_from_options_or_interactive().pk, tenants[1].pk)
         with mock.patch('builtins.input', return_value='999'):
             with self.assertRaises(CommandError):
@@ -1257,7 +1259,7 @@ class SchemaAdoptionTest(BaseTestCase):
             command.get_tenant_from_options_or_interactive(schema_name='0')
 
     def test_commands_select_only_by_exact_name_when_a_name_is_a_number(self):
-        tenants, command = self._command_tenants(['cmd_first', '1'])
+        tenants, command = self._command_tenants(['cmdfirst', '1'])
         self.assertEqual(command.get_tenant_from_options_or_interactive(schema_name='1').pk, tenants[1].pk)
         with mock.patch('builtins.input', return_value='1'):
             self.assertEqual(command.get_tenant_from_options_or_interactive().pk, tenants[1].pk)
@@ -1266,12 +1268,12 @@ class SchemaAdoptionTest(BaseTestCase):
             with self.assertRaises(CommandError):
                 command.get_tenant_from_options_or_interactive()
         # ...and the '?' list doesn't number the tenants.
-        with mock.patch('builtins.input', side_effect=['?', 'cmd_first']), \
+        with mock.patch('builtins.input', side_effect=['?', 'cmdfirst']), \
                 mock.patch('builtins.print') as printed:
             self.assertEqual(command.get_tenant_from_options_or_interactive().pk, tenants[0].pk)
         listing = printed.call_args_list[0].args[0]
-        self.assertIn('cmd_first - ', listing)
-        self.assertNotIn(') cmd_first', listing)
+        self.assertIn('cmdfirst - ', listing)
+        self.assertNotIn(') cmdfirst', listing)
 
     def test_schema_rename_from_reserved_name_is_rejected(self):
         self._create_plain_schema('sharedext2')
